@@ -24,9 +24,15 @@ import (
 	"github.com/tdewolff/font"
 )
 
-// slowParse: no input in the corpus (≤ a few hundred KB) may take longer.
-// Generous, because fuzzing runs instrumented and in parallel.
-const slowParse = time.Second * raceSlowdown
+// timeBudget: how long work on an input of n bytes may take. A fixed part
+// plus a part that grows with the input – what we look for is input that
+// takes disproportionately long, not the honest cost of compressing a big
+// font (WOFF2 at Brotli's best quality: about 0.5 s for 160 KB, several
+// times that under the fuzzer's instrumentation on a shared CI machine).
+// Scaled again under the race detector.
+func timeBudget(fixed time.Duration, n int) time.Duration {
+	return (fixed + time.Duration(n)*30*time.Microsecond) * raceSlowdown
+}
 
 // fuzzSeeds is one small, valid example of every format Decode accepts,
 // plus the real fonts in testdata/fonts.
@@ -146,7 +152,7 @@ func FuzzDecode(f *testing.F) {
 	f.Fuzz(func(t *testing.T, name string, b []byte) {
 		start := time.Now()
 		files, err := Decode(name, b)
-		if d := time.Since(start); d > slowParse {
+		if d := time.Since(start); d > timeBudget(time.Second, len(b)) {
 			t.Fatalf("%s: Decode of %d bytes took %v – an upload must not tie up the server", name, len(b), d)
 		}
 		if err != nil {
@@ -195,7 +201,7 @@ func FuzzWebfont(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte, index int) {
 		start := time.Now()
 		defer func() {
-			if d := time.Since(start); d > 3*slowParse {
+			if d := time.Since(start); d > timeBudget(3*time.Second, len(b)) {
 				t.Fatalf("encoding %d bytes took %v", len(b), d)
 			}
 		}()
