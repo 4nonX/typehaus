@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -33,7 +33,7 @@ RUN set -e; mkdir -p /out/agents; \
 COPY go.mod dis[t] /prebuilt/
 RUN if [ -d /prebuilt/agents ]; then cp -v /prebuilt/agents/typehaus-* /out/agents/; fi
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/typehaus-server /usr/local/bin/typehaus-server
 COPY --from=build /out/agents /app/agents
 # pre-create the volume mount point owned by the nonroot user (uid 65532)
