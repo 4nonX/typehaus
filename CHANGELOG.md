@@ -6,6 +6,12 @@ The section matching a release tag becomes that release's notes on GitHub.
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-25
+
+### Security
+- **Current Go and libraries.** The server, the agents and the image are built with Go 1.27.5 and current versions of the libraries for single sign-on (go-jose 4.1.6), cryptography and text. The versions before had publicly known security holes, rated high at most. They were found by comparing version numbers; whether they could be used against typehaus was not tested. Update the server and the agents.
+- **Newer base image.** The image starts from Debian 13's base files, with current root certificates and time zones.
+
 ## [1.3.1] - 2026-11-19
 
 ### Fixed
