@@ -271,7 +271,7 @@ func TestRecoverWithoutServer(t *testing.T) {
 }
 
 // Offline limits still apply when the state is damaged and the server can't
-// be reached: counted from the last time the state was written.
+// be reached: counted from the last contact with the server.
 func TestRecoverKeepsOfflineLimit(t *testing.T) {
 	statePath, dir := isolate(t)
 	poppins, popSHA := testdataFont(t, "Poppins-Regular.ttf")
@@ -289,7 +289,7 @@ func TestRecoverKeepsOfflineLimit(t *testing.T) {
 	srv.Close()
 
 	for _, c := range []struct {
-		written time.Duration // age of the damaged file
+		written time.Duration // age of the last contact
 		stays   bool
 	}{{-48 * time.Hour, true}, {6 * 24 * time.Hour, true}, {8 * 24 * time.Hour, false}} {
 		write(t, statePath, make([]byte, 100))
@@ -307,6 +307,45 @@ func TestRecoverKeepsOfflineLimit(t *testing.T) {
 		if exists(font) != c.stays || (len(st.Paused) == 0) != c.stays {
 			t.Fatalf("written %v ago: exists=%v paused=%v", c.written, exists(font), st.Paused)
 		}
+	}
+}
+
+// Failed syncs don't move the last contact forward, and the limits are
+// recorded even if the server was not reached since the update.
+func TestOfflineSyncKeepsLastContact(t *testing.T) {
+	statePath, dir := isolate(t)
+	data := []byte("font")
+	sha := shaOf(data)
+	font := write(t, filepath.Join(dir, sha[:8]+"-Demo.ttf"), data)
+	contact := time.Now().Add(-6 * 24 * time.Hour)
+	// as left by a version without leases.json
+	if err := writeJSONFile(statePath, &State{LastSync: contact, Fonts: map[string]*Installed{
+		sha: {SHA256: sha, Path: font, FullName: "Demo", LeaseDays: 7}}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	a, _ := testAgent(t, srv.URL, dir)
+	if _, err := a.Sync(context.Background(), false); err == nil {
+		t.Fatal("server should be unreachable")
+	}
+	fi, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := fi.ModTime().Sub(contact).Abs(); d > 2*time.Second {
+		t.Fatalf("state dated %v away from the last contact", d)
+	}
+	write(t, statePath, make([]byte, 100))
+	if err := os.Chtimes(statePath, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Sync(context.Background(), false); err == nil {
+		t.Fatal("server should be unreachable")
+	}
+	st, err := LoadState()
+	if err != nil || st.Fonts[sha] == nil || st.Fonts[sha].LeaseDays != 7 || st.LastSync.Sub(contact).Abs() > 2*time.Second {
+		t.Fatalf("after the damage: %+v %v", st, err)
 	}
 }
 

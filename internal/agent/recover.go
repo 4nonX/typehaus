@@ -162,10 +162,10 @@ func (a *Agent) checkFonts(st *State) {
 	}
 }
 
-// lastWritten is the best remaining record of the last contact with the
-// server when the state is damaged: every sync writes the state file. Never
-// in the future, which would count as a clock that was set back.
-func lastWritten(p string) time.Time {
+// lastContact returns when the server was last reached according to the date
+// of the state file (see writeState), for a state whose content is damaged.
+// Never in the future, which would count as a clock that was set back.
+func lastContact(p string) time.Time {
 	now := time.Now()
 	if fi, err := os.Stat(p); err == nil && fi.ModTime().Before(now) {
 		return fi.ModTime()
@@ -191,7 +191,7 @@ func loadLeases() map[string]int {
 	return out
 }
 
-// saveLeases records the offline limits after a successful sync. The file is
+// saveLeases records the offline limits of the installed fonts. The file is
 // written only when a limit changed, so a crash hardly ever hits it.
 func (a *Agent) saveLeases(st *State) {
 	leases := map[string]int{}

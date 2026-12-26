@@ -204,8 +204,8 @@ func LoadState() (*State, error) {
 		if err := writeFileSync(aside, b, 0o600); err != nil {
 			return nil, fmt.Errorf("keep a copy of the damaged %s: %w", p, err)
 		}
-		st = &State{Fonts: map[string]*Installed{}, Recovering: aside, LastSync: lastWritten(p)}
-		if err := writeJSONFile(p, st, 0o600); err != nil {
+		st = &State{Fonts: map[string]*Installed{}, Recovering: aside, LastSync: lastContact(p)}
+		if err := writeState(p, st); err != nil {
 			return nil, fmt.Errorf("replace the damaged %s: %w", p, err)
 		}
 	}
@@ -222,7 +222,20 @@ func saveState(st *State) error {
 	if err != nil {
 		return err
 	}
-	return writeJSONFile(p, st, 0o600)
+	return writeState(p, st)
+}
+
+// writeState writes the state and dates the file to the last contact with
+// the server, not to the last failed attempt: if the content is damaged
+// later, offline limits are still counted from there (see lastContact).
+func writeState(p string, st *State) error {
+	if err := writeJSONFile(p, st, 0o600); err != nil {
+		return err
+	}
+	if !st.LastSync.IsZero() {
+		os.Chtimes(p, st.LastSync, st.LastSync)
+	}
+	return nil
 }
 
 func writeJSONFile(p string, v any, mode os.FileMode) error {
@@ -419,6 +432,8 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 		if err := saveState(st); err != nil {
 			return nil, &LocalError{err}
 		}
+	} else {
+		a.saveLeases(st) // also when offline: the first run after an update may be
 	}
 	res := &SyncResult{PollSeconds: 60}
 
@@ -441,7 +456,6 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 	if resp.StatusCode == http.StatusNotModified {
 		st.LastSync, st.LastErr, st.Paused = time.Now(), "", nil
 		saveState(st)
-		a.saveLeases(st)
 		res.Unchanged = true
 		res.PollSeconds = 0
 		return res, nil
