@@ -3,12 +3,15 @@ package agent
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/4nonX/typehaus/internal/fontmeta"
 	"github.com/4nonX/typehaus/internal/protocol"
@@ -77,6 +80,7 @@ func (a *Agent) recoverFonts(st *State) bool {
 			extras[stem(e.Name())] = append(extras[stem(e.Name())], filepath.Join(dir, e.Name()))
 		}
 	}
+	leases := loadLeases()
 	complete, adopted := true, 0
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
@@ -97,7 +101,7 @@ func (a *Agent) recoverFonts(st *State) bool {
 			a.log.Warn("font file does not match its name, leaving it alone", "file", p)
 			continue
 		}
-		inst := &Installed{SHA256: sha, Path: p, FullName: e.Name(), Extras: extras[stem(e.Name())], Adopted: true}
+		inst := &Installed{SHA256: sha, Path: p, FullName: e.Name(), Extras: extras[stem(e.Name())], LeaseDays: leases[sha], Adopted: true}
 		if faces := scanFontFile(p); len(faces) > 0 {
 			inst.FullName, inst.Family, inst.Style, inst.Kind = faces[0].FullName, faces[0].Family, faces[0].Style, faces[0].Kind
 		}
@@ -139,6 +143,73 @@ func (a *Agent) completeAdopted(inst *Installed, mf protocol.ManifestFont) bool 
 	}
 	inst.Adopted = false
 	return true
+}
+
+// checkFonts compares the installed fonts with their SHA-256, once after the
+// agent started: a crash can damage font files too, and the regular check
+// only notices missing ones. Clearing the ETag makes the server send the
+// full font list, and Sync then reinstalls what doesn't match.
+func (a *Agent) checkFonts(st *State) {
+	if a.checked {
+		return
+	}
+	a.checked = true
+	for sha, f := range st.Fonts {
+		if !f.PendingRemoval && !fileHasHash(f.Path, sha) {
+			a.log.Warn("font file is missing or damaged, will reinstall it", "font", f.FullName, "file", f.Path)
+			st.ETag = ""
+		}
+	}
+}
+
+// lastWritten is the best remaining record of the last contact with the
+// server when the state is damaged: every sync writes the state file. Never
+// in the future, which would count as a clock that was set back.
+func lastWritten(p string) time.Time {
+	now := time.Now()
+	if fi, err := os.Stat(p); err == nil && fi.ModTime().Before(now) {
+		return fi.ModTime()
+	}
+	return now
+}
+
+func leasesPath() (string, error) {
+	d, err := ConfigDir()
+	return filepath.Join(d, "leases.json"), err
+}
+
+// loadLeases returns the offline limits in days by SHA-256. They are kept
+// apart from the state, so that they still apply to fonts adopted while the
+// server is unreachable.
+func loadLeases() map[string]int {
+	out := map[string]int{}
+	if p, err := leasesPath(); err == nil {
+		if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &out) != nil {
+			return nil
+		}
+	}
+	return out
+}
+
+// saveLeases records the offline limits after a successful sync. The file is
+// written only when a limit changed, so a crash hardly ever hits it.
+func (a *Agent) saveLeases(st *State) {
+	leases := map[string]int{}
+	for sha, f := range st.Fonts {
+		if f.LeaseDays > 0 {
+			leases[sha] = f.LeaseDays
+		}
+	}
+	if old := loadLeases(); old != nil && maps.Equal(old, leases) {
+		return
+	}
+	p, err := leasesPath()
+	if err == nil {
+		err = writeJSONFile(p, leases, 0o600)
+	}
+	if err != nil {
+		a.log.Warn("could not save offline limits", "err", err)
+	}
 }
 
 func hashFile(p string) (string, error) {
