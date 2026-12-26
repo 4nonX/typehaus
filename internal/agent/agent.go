@@ -166,6 +166,9 @@ func RemoveConfig() error {
 	if p, err := statePath(); err == nil {
 		os.Remove(p + damagedSuffix)
 	}
+	if p, err := leasesPath(); err == nil {
+		os.Remove(p)
+	}
 	return nil
 }
 
@@ -201,7 +204,7 @@ func LoadState() (*State, error) {
 		if err := writeFileSync(aside, b, 0o600); err != nil {
 			return nil, fmt.Errorf("keep a copy of the damaged %s: %w", p, err)
 		}
-		st = &State{Fonts: map[string]*Installed{}, Recovering: aside}
+		st = &State{Fonts: map[string]*Installed{}, Recovering: aside, LastSync: lastWritten(p)}
 		if err := writeJSONFile(p, st, 0o600); err != nil {
 			return nil, fmt.Errorf("replace the damaged %s: %w", p, err)
 		}
@@ -352,6 +355,8 @@ type Agent struct {
 
 	// SyncNow wakes Run for an immediate sync (plugins activating fonts).
 	SyncNow chan struct{}
+
+	checked bool // checkFonts ran since the agent started
 }
 
 // New creates an agent for an enrolled device.
@@ -417,6 +422,8 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 	}
 	res := &SyncResult{PollSeconds: 60}
 
+	a.checkFonts(st)
+
 	hdr := map[string]string{}
 	if !force && st.ETag != "" && st.Recovering == "" && !a.needsRepair(st) {
 		hdr["If-None-Match"] = st.ETag
@@ -434,6 +441,7 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 	if resp.StatusCode == http.StatusNotModified {
 		st.LastSync, st.LastErr, st.Paused = time.Now(), "", nil
 		saveState(st)
+		a.saveLeases(st)
 		res.Unchanged = true
 		res.PollSeconds = 0
 		return res, nil
@@ -557,6 +565,7 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 	if err := saveState(st); err != nil {
 		return nil, &LocalError{err}
 	}
+	a.saveLeases(st)
 	if machineMode {
 		publishMachineFonts(st)
 	}
@@ -700,6 +709,9 @@ func (a *Agent) download(ctx context.Context, sha, dir, dst string) error {
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, 128<<20))
+	if err == nil {
+		err = tmp.Sync() // as in writeFileSync: a crash must not leave zero bytes
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}

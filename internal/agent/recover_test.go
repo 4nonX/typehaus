@@ -270,6 +270,77 @@ func TestRecoverWithoutServer(t *testing.T) {
 	}
 }
 
+// Offline limits still apply when the state is damaged and the server can't
+// be reached: counted from the last time the state was written.
+func TestRecoverKeepsOfflineLimit(t *testing.T) {
+	statePath, dir := isolate(t)
+	poppins, popSHA := testdataFont(t, "Poppins-Regular.ttf")
+	ms := &manifestServer{policy: "skip", files: map[string][]byte{popSHA: poppins}, fonts: []protocol.ManifestFont{
+		{ID: 1, SHA256: popSHA, Filename: "Poppins-Regular.ttf", FullName: "Poppins Regular", Format: "ttf", LeaseDays: 7},
+	}}
+	srv := httptest.NewServer(ms.handler())
+	defer srv.Close()
+	a, _ := testAgent(t, srv.URL, dir)
+	if _, err := a.Sync(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := LoadState()
+	font := st.Fonts[popSHA].Path
+	srv.Close()
+
+	for _, c := range []struct {
+		written time.Duration // age of the damaged file
+		stays   bool
+	}{{-48 * time.Hour, true}, {6 * 24 * time.Hour, true}, {8 * 24 * time.Hour, false}} {
+		write(t, statePath, make([]byte, 100))
+		at := time.Now().Add(-c.written)
+		if err := os.Chtimes(statePath, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Sync(context.Background(), false); err == nil {
+			t.Fatal("server should be unreachable")
+		}
+		st, err := LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exists(font) != c.stays || (len(st.Paused) == 0) != c.stays {
+			t.Fatalf("written %v ago: exists=%v paused=%v", c.written, exists(font), st.Paused)
+		}
+	}
+}
+
+// A font file damaged by a crash is replaced after the next start, although
+// the server's font list has not changed.
+func TestDamagedFontFoundAtStart(t *testing.T) {
+	_, dir := isolate(t)
+	poppins, popSHA := testdataFont(t, "Poppins-Regular.ttf")
+	ms := &manifestServer{policy: "skip", files: map[string][]byte{popSHA: poppins}, fonts: []protocol.ManifestFont{
+		{ID: 1, SHA256: popSHA, Filename: "Poppins-Regular.ttf", FullName: "Poppins Regular", Format: "ttf"},
+	}}
+	srv := httptest.NewServer(ms.handler())
+	defer srv.Close()
+	a, _ := testAgent(t, srv.URL, dir)
+	if _, err := a.Sync(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := LoadState()
+	font := st.Fonts[popSHA].Path
+
+	a, _ = testAgent(t, srv.URL, dir) // restarted, nothing damaged
+	if res, err := a.Sync(context.Background(), false); err != nil || !res.Unchanged {
+		t.Fatalf("intact fonts: %+v %v", res, err)
+	}
+	write(t, font, make([]byte, len(poppins)))
+	a, _ = testAgent(t, srv.URL, dir)
+	if res, err := a.Sync(context.Background(), false); err != nil || len(res.Added) != 1 || !fileHasHash(font, popSHA) {
+		t.Fatalf("damaged font: %+v %v", res, err)
+	}
+	if res, err := a.Sync(context.Background(), false); err != nil || !res.Unchanged {
+		t.Fatalf("after the repair: %+v %v", res, err)
+	}
+}
+
 // Problems on this computer and an unreachable server have separate
 // messages, and both reach the log.
 func TestControllerSyncErrors(t *testing.T) {
