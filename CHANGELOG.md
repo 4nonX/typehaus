@@ -6,6 +6,8 @@ The section matching a release tag becomes that release's notes on GitHub.
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-26
+
 ### Fixed
 - **A damaged `state.json` no longer stops the app from syncing.** After a power loss or crash the app's local records could be unreadable, and it then never synced again. The app now keeps the damaged file as `state.json.damaged`, finds the fonts it installed earlier in its font folder and continues: fonts that are still switched on stay installed, the others are removed.
 - **Offline limits survive a damaged `state.json`.** Fonts whose license allows only limited time offline are still removed in time, even if the server can't be reached after the damage.
