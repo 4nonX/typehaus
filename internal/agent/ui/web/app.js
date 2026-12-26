@@ -34,6 +34,7 @@ const HEADLINE = {
   ok: ['Up to date', ''],
   offline: ['Server unreachable', 'Your fonts stay active. typehaus keeps retrying in the background.'],
   error: ['Some fonts need attention', ''],
+  local_error: ['Problem on this computer', 'The server is not the cause. Your fonts stay active, and typehaus keeps retrying in the background.'],
   suspended: ['Account disabled', 'Your typehaus fonts were removed from this computer. They come back automatically once an administrator enables your account again.'],
   disconnected: ['Not connected', ''],
 };

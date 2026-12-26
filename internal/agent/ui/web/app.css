@@ -27,7 +27,7 @@ a { color: inherit; }
 .light { width: 14px; height: 14px; flex: none; background: var(--accent); }
 .light.syncing, .light.starting { animation: blink 0.9s steps(2, jump-none) infinite; }
 .light.offline { background: transparent; box-shadow: inset 0 0 0 2.5px var(--ink-3); }
-.light.error { background: var(--amber); transform: rotate(45deg) scale(0.9); }
+.light.error, .light.local_error { background: var(--amber); transform: rotate(45deg) scale(0.9); }
 .light.disconnected, .light.suspended { background: var(--rule); }
 @keyframes blink { 50% { background: transparent; box-shadow: inset 0 0 0 2.5px var(--accent); } }
 .hero .t { font: 500 21px/1.2 var(--serif); }

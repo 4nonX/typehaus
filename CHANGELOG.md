@@ -6,6 +6,11 @@ The section matching a release tag becomes that release's notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+- **A damaged `state.json` no longer stops the app from syncing.** After a power loss or crash the app's local records could be unreadable, and it then never synced again. The app now keeps the damaged file as `state.json.damaged`, finds the fonts it installed earlier in its font folder and continues: fonts that are still switched on stay installed, the others are removed.
+- **Records are flushed to disk** before they replace the previous version, so a crash can't leave a file full of zero bytes.
+- **Problems on this computer are no longer reported as *Server unreachable*.** They have their own message in the menu and the window. Failed syncs are now also written to `agent.log`.
+
 ## [1.3.2] - 2026-12-25
 
 ### Security
