@@ -42,6 +42,8 @@ func (p *darwinPlatform) uninstall(f *Installed) error {
 	return nil
 }
 
+func (p *darwinPlatform) adopt(*Installed) {}
+
 func (p *darwinPlatform) reload(*Installed) bool { return false }
 
 func (p *darwinPlatform) refresh() {}

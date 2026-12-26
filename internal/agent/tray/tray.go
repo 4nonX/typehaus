@@ -194,7 +194,7 @@ func phaseState(p agent.Phase) brand.State {
 		return brand.StateSyncing
 	case agent.PhaseOffline:
 		return brand.StateOffline
-	case agent.PhaseError:
+	case agent.PhaseError, agent.PhaseLocalError:
 		return brand.StateError
 	}
 	return brand.StateDisconnected
@@ -245,6 +245,10 @@ func (t *trayApp) refresh() {
 		head = "Some fonts need attention"
 		sub = st.Detail
 		tip = "typehaus – some fonts could not be installed"
+	case agent.PhaseLocalError:
+		head = "Can't sync: problem on this computer"
+		sub = st.Detail
+		tip = "typehaus: can't sync because of a problem on this computer"
 	case agent.PhaseSuspended:
 		head, tip = "Account disabled – fonts removed", "typehaus – account disabled"
 		sub = "Fonts return when your account is enabled"

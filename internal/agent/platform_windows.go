@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -126,6 +127,31 @@ func (p *winPlatform) uninstall(f *Installed) error {
 	}
 	removeExtras(f)
 	return nil
+}
+
+func (p *winPlatform) adopt(f *Installed) {
+	adoptRegistration(f, registry.CURRENT_USER, userFontsKey)
+}
+
+// adoptRegistration finds the registry value the agent created for a font
+// file and takes over its name, so that it can be deleted with the font.
+func adoptRegistration(f *Installed, root registry.Key, path string) {
+	k, err := registry.OpenKey(root, path, registry.QUERY_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	names, err := k.ReadValueNames(-1)
+	if err != nil {
+		return
+	}
+	suffix := " [typehaus " + f.SHA256[:8] + "]"
+	for _, n := range names {
+		if full, ok := strings.CutSuffix(n, suffix); ok {
+			f.RegName, f.FullName = n, full
+			return
+		}
+	}
 }
 
 // reload: per-user registration at logon covers TrueType/OpenType; bitmap

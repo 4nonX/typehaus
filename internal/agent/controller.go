@@ -24,6 +24,7 @@ const (
 	PhaseOK           Phase = "ok"           // in sync
 	PhaseOffline      Phase = "offline"      // server unreachable; fonts stay active
 	PhaseError        Phase = "error"        // some fonts could not be installed
+	PhaseLocalError   Phase = "local_error"  // a problem on this computer stops syncing; fonts stay active
 	PhaseSuspended    Phase = "suspended"    // account disabled: fonts removed, enrollment kept
 )
 
@@ -280,6 +281,7 @@ func (c *Controller) startLoop(cfg *Config) {
 func (c *Controller) loop(ctx context.Context, cfg *Config) {
 	a, err := New(cfg, c.log)
 	if err != nil {
+		c.log.Error("sync could not start", "err", err)
 		c.update(func(s *Status) { s.Phase, s.Detail = PhaseError, err.Error() })
 		return
 	}
@@ -322,7 +324,16 @@ func (c *Controller) loop(ctx context.Context, cfg *Config) {
 			})
 		case err != nil:
 			backoff = min(backoff+1, 6)
+			c.log.Warn("sync failed, fonts stay active, retrying", "err", err)
 			prev := c.Status().Phase
+			var local *LocalError
+			if errors.As(err, &local) {
+				if prev != PhaseLocalError {
+					c.addEvent("error", "Problem on this computer: "+err.Error())
+				}
+				c.update(func(s *Status) { s.Phase, s.Detail, s.Fonts = PhaseLocalError, err.Error(), c.installedCount() })
+				break
+			}
 			if prev != PhaseOffline {
 				c.addEvent("error", "Server unreachable: "+err.Error())
 			}

@@ -23,6 +23,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/4nonX/typehaus/internal/protocol"
@@ -65,6 +66,9 @@ type Installed struct {
 	// PendingRemoval is set when a deactivated font could not be removed yet
 	// (e.g. file locked by a running application).
 	PendingRemoval bool `json:"pending_removal,omitempty"`
+	// Adopted marks a font found in the font folder after the state was
+	// lost; the next font list from the server completes the entry.
+	Adopted bool `json:"adopted,omitempty"`
 	// LeaseDays > 0: remove the font after this many days without contact to
 	// the server (the license's offline lease).
 	LeaseDays int `json:"lease_days,omitempty"`
@@ -87,6 +91,10 @@ type State struct {
 	// Existing: library fonts not installed because the computer already
 	// has a font with the same PostScript name outside typehaus, by sha256.
 	Existing map[string]*protocol.Existing `json:"existing,omitempty"`
+	// Recovering is set while the state is rebuilt because state.json was
+	// damaged: the path the damaged file was kept under. It stays set until
+	// the font folder was searched for fonts installed earlier.
+	Recovering string `json:"recovering,omitempty"`
 }
 
 // ConfigDir returns the per-user directory for config and state (or the
@@ -155,11 +163,25 @@ func RemoveConfig() error {
 			return err
 		}
 	}
+	if p, err := statePath(); err == nil {
+		os.Remove(p + damagedSuffix)
+	}
 	return nil
 }
 
-// LoadState reads local state; a missing file yields an empty state.
+// stateMu keeps loading (which may replace a damaged file) and saving the
+// state apart: the sync loop, the window and the plugins all use it.
+var stateMu sync.Mutex
+
+// damagedSuffix is added to the name of a state file that can't be read.
+const damagedSuffix = ".damaged"
+
+// LoadState reads local state; a missing file yields an empty state. A
+// damaged file (e.g. after a power loss) is kept as state.json.damaged and
+// replaced by an empty state marked as recovering, see recoverFonts.
 func LoadState() (*State, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	st := &State{Fonts: map[string]*Installed{}}
 	p, err := statePath()
 	if err != nil {
@@ -173,7 +195,16 @@ func LoadState() (*State, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(b, st); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", p, err)
+		// Copy first, then replace: state.json never goes missing, which
+		// would look like a new enrollment and lose the recovery mark.
+		aside := p + damagedSuffix
+		if err := writeFileSync(aside, b, 0o600); err != nil {
+			return nil, fmt.Errorf("keep a copy of the damaged %s: %w", p, err)
+		}
+		st = &State{Fonts: map[string]*Installed{}, Recovering: aside}
+		if err := writeJSONFile(p, st, 0o600); err != nil {
+			return nil, fmt.Errorf("replace the damaged %s: %w", p, err)
+		}
 	}
 	if st.Fonts == nil {
 		st.Fonts = map[string]*Installed{}
@@ -182,6 +213,8 @@ func LoadState() (*State, error) {
 }
 
 func saveState(st *State) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	p, err := statePath()
 	if err != nil {
 		return err
@@ -197,11 +230,32 @@ func writeJSONFile(p string, v any, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	return writeFileSync(p, b, mode)
+}
+
+// writeFileSync replaces p in one step. The content is flushed to disk
+// before the rename: otherwise a crash can leave p with its new size but
+// filled with zero bytes.
+func writeFileSync(p string, b []byte, mode os.FileMode) error {
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, p)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // ---- HTTP -------------------------------------------------------------------
@@ -351,12 +405,20 @@ type SyncResult struct {
 func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 	st, err := LoadState()
 	if err != nil {
-		return nil, err
+		return nil, &LocalError{err}
+	}
+	if st.Recovering != "" {
+		// before contacting the server: if it is unreachable or revoked this
+		// device, the fonts must be known as well
+		a.recoverFonts(st)
+		if err := saveState(st); err != nil {
+			return nil, &LocalError{err}
+		}
 	}
 	res := &SyncResult{PollSeconds: 60}
 
 	hdr := map[string]string{}
-	if !force && st.ETag != "" && !a.needsRepair(st) {
+	if !force && st.ETag != "" && st.Recovering == "" && !a.needsRepair(st) {
 		hdr["If-None-Match"] = st.ETag
 	}
 	resp, err := a.do(ctx, "GET", "/api/agent/manifest", nil, hdr)
@@ -462,7 +524,7 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 
 	// install missing or damaged fonts
 	for sha, mf := range want {
-		if inst, ok := st.Fonts[sha]; ok && !inst.PendingRemoval && fileHasHash(inst.Path, sha) {
+		if inst, ok := st.Fonts[sha]; ok && !inst.PendingRemoval && fileHasHash(inst.Path, sha) && (!inst.Adopted || a.completeAdopted(inst, mf)) {
 			inst.LeaseDays = mf.LeaseDays
 			continue
 		} else if ok {
@@ -493,7 +555,7 @@ func (a *Agent) Sync(ctx context.Context, force bool) (*SyncResult, error) {
 	}
 	st.LastSync, st.LastErr, st.Paused = time.Now(), "", nil
 	if err := saveState(st); err != nil {
-		return nil, err
+		return nil, &LocalError{err}
 	}
 	if machineMode {
 		publishMachineFonts(st)
@@ -551,7 +613,7 @@ func (a *Agent) existingFonts(ctx context.Context, st *State, want map[string]pr
 	for _, mf := range todo {
 		var hit *protocol.Existing
 		for _, f := range faces[strings.ToLower(mf.PostScript)] {
-			if own[f.Path] {
+			if own[f.Path] || a.ownFile(f.Path) {
 				continue
 			}
 			if f.SHA256 == mf.SHA256 {
@@ -702,6 +764,9 @@ func (a *Agent) RemoveAll() (removed int, failed int, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
+	if st.Recovering != "" && !a.recoverFonts(st) {
+		failed++ // a file could not be read, try again rather than forget it
+	}
 	for sha, inst := range st.Fonts {
 		if err := a.sys.uninstall(inst); err != nil {
 			a.log.Warn("could not remove font", "font", inst.FullName, "err", err)
@@ -811,16 +876,8 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func fileHasHash(p, sha string) bool {
-	f, err := os.Open(p)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false
-	}
-	return hex.EncodeToString(h.Sum(nil)) == sha
+	h, err := hashFile(p)
+	return err == nil && h == sha
 }
 
 // platform abstracts per-OS font activation.
@@ -829,6 +886,9 @@ type platform interface {
 	filePrefix() string
 	install(*Installed) error
 	uninstall(*Installed) error
+	// adopt fills in how the OS registered a font found in the font folder
+	// after the agent's state was lost.
+	adopt(*Installed)
 	// reload re-registers a font for the current session if the OS doesn't
 	// persist it; reports whether it did anything.
 	reload(*Installed) bool

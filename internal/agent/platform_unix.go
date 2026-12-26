@@ -47,6 +47,8 @@ func (p *unixPlatform) uninstall(f *Installed) error {
 	return nil
 }
 
+func (p *unixPlatform) adopt(*Installed) {}
+
 func (p *unixPlatform) reload(*Installed) bool { return false }
 
 // acceptTypehausFonts adds a per-user fontconfig rule that always accepts

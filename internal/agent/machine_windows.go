@@ -256,6 +256,14 @@ func (p *machinePlatform) uninstall(f *Installed) error {
 	return nil
 }
 
+func (p *machinePlatform) adopt(f *Installed) {
+	key := machineFontsKey
+	if f.Kind == "type1" {
+		key = machineType1Key
+	}
+	adoptRegistration(f, registry.LOCAL_MACHINE, key)
+}
+
 // reload: machine-wide fonts are loaded by Windows at every logon.
 func (p *machinePlatform) reload(*Installed) bool { return false }
 
